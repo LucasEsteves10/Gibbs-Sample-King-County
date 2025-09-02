@@ -31,8 +31,9 @@ As variáveis preditoras selecionadas para o modelo final foram:
 * **lat**: Latitude (proxy para localização)
 
 ### 2. Modelo Estatístico Bayesiano
-O logaritmo do preço do imóvel ($y_i$) foi modelado pela regressão com as variáveis selecionadas:
-$$ \log(\text{price}_i) = y_i \sim \mathcal{N}(\mathbf{x}_i^T\boldsymbol{\beta}, \sigma^2) $$
+O logaritmo do preço do imóvel ($y_i$) foi modelado pela regressão com as variáveis selecionadas, conforme a equação abaixo:
+
+![Fórmula do Modelo Estatístico](https://latex.codecogs.com/png.latex?%5Cdpi%7B150%7D%20\log(\text{price}_i)%20=%20y_i%20\sim%20\mathcal{N}(\mathbf{x}_i^T\boldsymbol{\beta},%20\sigma^2))
 
 ### 3. Priors (Distribuições a Priori)
 Para a estimação, foram utilizadas as seguintes distribuições a priori não informativas ou semi-conjugadas:
