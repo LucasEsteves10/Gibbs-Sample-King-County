@@ -175,6 +175,7 @@ gelman.plot(cadeias)
 inclusao <- colMeans(resultado$gamma)
 print(round(inclusao, 2))
 ```
+
 ```{r}
 # GRAFICO DE BARRAS DA PROBABILIDADE DA VARIAVEL ESTAR NO MODELO
 barplot(inclusao,
@@ -410,5 +411,32 @@ ggplot(df_plot, aes(x = Observado, y = Predito)) +
 ```
 
 
+```{r}
+library(tidyr)
+library(dplyr)
+
+beta_samples <- as.data.frame(res_final$beta)
+
+colnames(beta_samples) <- colnames(X_sel)
+
+colnames(beta_samples) <- gsub("[`()]", "", colnames(beta_samples))
+
+beta_long <- beta_samples %>%
+  pivot_longer(cols = everything(), names_to = "variavel", values_to = "valor")
+
+grafico_posteriori_correto <- ggplot(beta_long, aes(x = valor)) +
+  geom_density(fill = "darkcyan", alpha = 0.7) +
+  facet_wrap(~ variavel, scales = "free") +
+  labs(
+    title = "Distribuições a Posteriori para Todos os Coeficientes do Modelo",
+    subtitle = "Incluindo os efeitos para cada nível das variáveis fator",
+    x = "Valor do Coeficiente (beta)",
+    y = "Densidade"
+  ) +
+  theme_bw() +
+  theme(strip.text = element_text(size = 8)) # Ajusta o tamanho do texto para caberem todos os títulos
+
+print(grafico_posteriori_correto)
+```
 
 
