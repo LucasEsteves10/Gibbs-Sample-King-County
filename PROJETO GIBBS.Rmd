@@ -1,0 +1,414 @@
+---
+title: "Projeto Inf Bay"
+author: "Lucas"
+date: "2025-06-14"
+output: html_document
+---
+
+
+```{r}
+
+library(MASS)
+library(coda)
+library(mvtnorm)
+library(dplyr)
+library(ggplot2)
+
+
+dados <- read.csv("dados/kc_house_data.csv", header = TRUE)
+dados$id <- NULL
+dados$date <- NULL
+dados$waterfront <- as.factor(dados$waterfront)
+dados$view <- as.factor(dados$view)
+
+
+mod_log <- lm(log(price) ~ bedrooms + bathrooms + log(sqft_living) +
+                view + condition + grade + yr_built + waterfront +
+                lat + long, data = dados)
+data_clean <- dados[-which.max(cooks.distance(mod_log)), ]
+plot(mod_log)
+summary(mod_log)
+```
+```{r}
+log_price <- log(dados$price)
+
+hist_data <- hist(log_price,
+                  breaks = 60,
+                  col = "darkblue",
+                  border = "white",
+                  main = "Histograma de log(price)",
+                  xlab = "log(price)",
+                  ylab = "Frequência")
+
+
+curve(dnorm(x,
+            mean = mean(log_price),
+            sd = sd(log_price)) * length(log_price) * diff(hist_data$breaks)[1],
+      col = "red", lwd = 2, add = TRUE)
+```
+
+```{r}
+# MATRIZ X E VETOR Y
+y <- log(data_clean$price)
+X <- model.matrix(~ bedrooms + bathrooms + log(sqft_living) +
+                    view + condition + grade + yr_built + waterfront +
+                    lat + long, data = data_clean)
+
+n <- nrow(X)
+p <- ncol(X)
+
+```
+
+```{r}
+# CODIGO DO GIBBS COM SELEÇÂO DE VARIAVEIS
+
+gibbs_ssvs_jeffreys <- function(X, y, n_iter = 10000, burnin = 1000, skip = 10,
+                                tau0 = 0.01, tau1 = 10, pi_val = 0.5) {
+  n <- nrow(X)
+  p <- ncol(X)
+  M <- (n_iter - burnin) / skip
+  
+  beta_samples <- matrix(NA, nrow = M, ncol = p)
+  sigma2_samples <- numeric(M)
+  gamma_samples <- matrix(NA, nrow = M, ncol = p)
+  
+  beta <- rep(0, p)
+  sigma2 <- 1
+  gamma <- rep(1, p)  # Começa com todas as variáveis incluídas
+  index <- 1
+  
+  for (i in 1:n_iter) {
+    # Atualizar beta | gamma, sigma2, y
+    tau_vec <- ifelse(gamma == 1, tau1, tau0)
+    V_prior_inv <- diag(1 / (tau_vec^2), p)
+    
+    V_post <- solve(t(X) %*% X / sigma2 + V_prior_inv)
+    mu_post <- V_post %*% (t(X) %*% y / sigma2)
+    beta <- mvrnorm(1, mu = mu_post, Sigma = V_post)
+    
+    # Atualizar sigma2 | beta, y (prior Jeffreys)
+    resid <- y - X %*% beta
+    shape <- n / 2
+    rate <- sum(resid^2) / 2
+    sigma2 <- 1 / rgamma(1, shape = shape, rate = rate)
+    
+    # Atualizar gamma (cada coordenada)
+    for (j in 1:p) {
+      gamma1 <- gamma
+      gamma1[j] <- 1
+      tau1_j <- ifelse(gamma1[j] == 1, tau1, tau0)
+      log_prior1 <- dnorm(beta[j], mean = 0, sd = tau1_j, log = TRUE) + log(pi_val)
+      
+      gamma0 <- gamma
+      gamma0[j] <- 0
+      tau0_j <- ifelse(gamma0[j] == 1, tau1, tau0)
+      log_prior0 <- dnorm(beta[j], mean = 0, sd = tau0_j, log = TRUE) + log(1 - pi_val)
+      
+      prob1 <- 1 / (1 + exp(log_prior0 - log_prior1))
+      gamma[j] <- rbinom(1, 1, prob1)
+    }
+    
+    # Armazenar amostras
+    if (i > burnin && ((i - burnin) %% skip == 0)) {
+      beta_samples[index, ] <- beta
+      sigma2_samples[index] <- sigma2
+      gamma_samples[index, ] <- gamma
+      index <- index + 1
+    }
+  }
+  
+  colnames(beta_samples) <- colnames(X)
+  colnames(gamma_samples) <- colnames(X)
+  
+  return(list(beta = beta_samples,
+              sigma2 = sigma2_samples,
+              gamma = gamma_samples))
+}
+
+```
+
+```{r}
+# EXECUTAR O GIBBS 
+resultado <- gibbs_ssvs_jeffreys(X, y)
+```
+
+```{r}
+# RESULTADOS DO GIBBS
+colnames(resultado$beta) <- colnames(X)
+mcmc_beta <- mcmc(resultado$beta)
+summary(mcmc_beta)
+```
+
+```{r}
+# TRACEPLOTS
+pdf("grafico_ssvs1.pdf", width = 8, height = 6)
+plot(mcmc_beta)
+dev.off()
+```
+
+```{r}
+# Intervalos de credibilidade
+cred_int <- apply(resultado$beta, 2, quantile, probs = c(0.025, 0.975))
+print(round(cred_int, 4))
+```
+
+```{r}
+# ACF
+acfplot(mcmc_beta)
+```
+
+```{r}
+# SEGUNDA CADEIA 
+set.seed(456)
+res2 <- gibbs_ssvs_jeffreys(X, y)
+```
+```{r}
+# R DE GELMAN RUBIN
+mcmc2 <- mcmc(res2$beta)
+cadeias <- mcmc.list(mcmc_beta, mcmc2)
+gelman.diag(cadeias)
+gelman.plot(cadeias)
+```
+
+```{r}
+# Probabilidades a posteriori de inclusão
+inclusao <- colMeans(resultado$gamma)
+print(round(inclusao, 2))
+```
+```{r}
+# GRAFICO DE BARRAS DA PROBABILIDADE DA VARIAVEL ESTAR NO MODELO
+barplot(inclusao,
+        main = "P(γ_j = 1 | dados da casa)",
+        ylim = c(0, 1),
+        las = 2,
+        col = ifelse(inclusao > 0.8, "blue", "gray"))
+abline(h = 0.5, col = "red", lty = 2)
+```
+```{r}
+# SELECIONAR VARIÁVEIS COM INCLUSÃO ≥ 0.8
+variaveis_selecionadas <- names(inclusao[inclusao >= 0.8])
+
+cat("Variáveis selecionadas:\n")
+print(variaveis_selecionadas)
+```
+
+```{r}
+# GERAR NOVA MATRIZ X APENAS COM VARIÁVEIS SELECIONADAS
+X_sel <- X[, variaveis_selecionadas]
+```
+
+```{r}
+#RODAR MODELO BAYESIANO COM PRIORS VAGAS PARA BETA E JEFFREYS PARA SIGMA² PARA VARIAVEIS SELECIONADAS
+bayes_final <- function(X, y, n_iter = 10000, burnin = 1000, skip = 10) {
+  n <- nrow(X)
+  k <- ncol(X)
+
+  beta_0 <- rep(0, k)
+  Sigma_0_inv <- diag(1 / 1e6, k)
+  M <- (n_iter - burnin) / skip
+
+  beta_samples <- matrix(NA, nrow = M, ncol = k)
+  sigma2_samples <- numeric(M)
+
+  beta <- rep(0, k)
+  sigma2 <- 1
+  index <- 1
+
+  for (i in 1:n_iter) {
+    Sigma_n_inv <- t(X) %*% X / sigma2 + Sigma_0_inv
+    Sigma_n <- solve(Sigma_n_inv)
+    mu_n <- Sigma_n %*% (t(X) %*% y / sigma2 + Sigma_0_inv %*% beta_0)
+    beta <- mvrnorm(1, mu = mu_n, Sigma = Sigma_n)
+
+    resid <- y - X %*% beta
+    shape <- n / 2
+    rate <- sum(resid^2) / 2
+    sigma2 <- 1 / rgamma(1, shape = shape, rate = rate)
+
+    if (i > burnin && ((i - burnin) %% skip == 0)) {
+      beta_samples[index, ] <- beta
+      sigma2_samples[index] <- sigma2
+      index <- index + 1
+    }
+  }
+
+  colnames(beta_samples) <- colnames(X)
+  return(list(beta = beta_samples, sigma2 = sigma2_samples))
+}
+```
+
+```{r}
+# Executar modelo final
+res_final <- bayes_final(X_sel, y)
+```
+
+```{r}
+# ANÁLISE FINAL
+media_beta <- colMeans(res_final$beta)
+media_sigma2 <- mean(res_final$sigma2)
+ic_beta <- apply(res_final$beta, 2, quantile, probs = c(0.025, 0.975))
+```
+
+```{r}
+# Impressão
+cat("\nEstimativas posteriores (médias):\n")
+print(round(media_beta, 4))
+
+cat("\nIntervalos de Credibilidade (95%) para os betas:\n")
+print(round(ic_beta, 4))
+
+cat("\nEstimativa de sigma^2 posterior:\n")
+print(round(media_sigma2, 4))
+```
+
+```{r}
+# GRÁFICOS
+mcmc_final <- mcmc(res_final$beta)
+pdf("mcmc_betas_selecionadas.pdf", width = 8, height = 6)
+plot(mcmc_final)
+dev.off()
+```
+
+
+```{r}
+# GRAFICO ACF
+acfplot(mcmc_final)
+```
+```{r}
+# GELMAN-RUBIN
+# Rodar duas cadeias para Gelman-Rubin
+set.seed(123)
+cadeia1 <- bayes_final(X_sel, y)
+set.seed(456)
+cadeia2 <- bayes_final(X_sel, y)
+mcmc1 <- mcmc(cadeia1$beta)
+mcmc2 <- mcmc(cadeia2$beta)
+
+cadeias_final <- mcmc.list(mcmc1, mcmc2)
+
+# Diagnóstico de Gelman-Rubin
+gelman_diag <- gelman.diag(cadeias_final)
+print(gelman_diag)
+
+```
+```{r}
+library(kableExtra)
+library(knitr)
+
+gelman_r <- gelman.diag(cadeias_final)$psrf[, "Point est."]
+
+# Resumo dos betas do modelo final
+mcmc_beta <- mcmc(res_final$beta)
+resumo <- summary(mcmc_beta)
+quantis <- resumo$quantiles
+media <- resumo$statistics[, "Mean"]
+
+# Montar a tabela
+tabela <- data.frame(
+    Coeficiente = rownames(quantis),
+    `2.5%` = round(quantis[, "2.5%"], 2),
+    `25%` = round(apply(res_final$beta, 2, quantile, 0.25), 2),
+    Mediana = round(quantis[, "50%"], 2),
+    Média = round(media, 2),
+    `75%` = round(apply(res_final$beta, 2, quantile, 0.75), 2),
+    `97.5%` = round(quantis[, "97.5%"], 2),
+    R = round(gelman_r, 2)
+)
+
+kable(tabela, caption = "Estimativas dos coeficientes", digits = 2, align = "c")
+```
+
+Modelo de Predição
+
+
+```{r}
+# Função para calcular RMSE na escala log(preço)
+rmse <- function(real, previsto) {
+  sqrt(mean((real - previsto)^2))
+}
+
+# Validação cruzada para modelo bayes_final SEM transformar de volta (mantém log)
+crossval_bayes <- function(X, y, K = 5, seed = 123, n_iter = 10000, burnin = 1000, skip = 10) {
+  set.seed(seed)
+  n <- nrow(X)
+  folds <- sample(rep(1:K, length.out = n))
+  
+  erros <- numeric(K)
+  
+  for (k in 1:K) {
+    cat("Fold", k, "\n")
+    
+    # Dividir treino e teste
+    teste_idx <- which(folds == k)
+    treino_idx <- setdiff(1:n, teste_idx)
+    
+    X_treino <- X[treino_idx, , drop = FALSE]
+    y_treino <- y[treino_idx]
+    
+    X_teste <- X[teste_idx, , drop = FALSE]
+    y_teste <- y[teste_idx]
+    
+    # Ajustar modelo bayesiano
+    fit <- bayes_final(X_treino, y_treino, n_iter = n_iter, burnin = burnin, skip = skip)
+    
+    beta_amostras <- fit$beta
+    sigma2_amostras <- fit$sigma2
+    n_amostras <- nrow(beta_amostras)
+    n_teste <- length(y_teste)
+    
+    # Predições amostradas da posterior
+    predicoes <- matrix(NA, nrow = n_amostras, ncol = n_teste)
+    for (i in 1:n_amostras) {
+      mu_pred <- X_teste %*% beta_amostras[i, ]
+      predicoes[i, ] <- rnorm(n_teste, mean = mu_pred, sd = sqrt(sigma2_amostras[i]))
+    }
+
+    # Mediana posterior preditiva (ainda na escala log)
+    pred_mediana <- apply(predicoes, 2, median)
+    
+    # RMSE diretamente na escala log(preço)
+    erros[k] <- rmse(y_teste, pred_mediana)
+  }
+  
+  cat("RMSE médio na escala log(preco):", round(mean(erros), 4), "\n")
+  return(erros)
+}
+
+
+```
+```{r}
+erros_kfold <- crossval_bayes(X_sel, y, K = 5)
+mean(erros_kfold)
+```
+
+
+```{r}
+# Média preditiva
+mu_pred <- X_sel %*% colMeans(res_final$beta)
+
+# OBS: y é log(price) → opcionalmente você pode trabalhar na escala original:
+y_real <- y
+y_pred <- as.numeric(mu_pred)
+
+# Gráfico Observado vs Predito 
+library(ggplot2)
+
+df_plot <- data.frame(
+  Observado = y_real,
+  Predito = y_pred
+)
+
+ggplot(df_plot, aes(x = Observado, y = Predito)) +
+  geom_point(color = "darkblue", alpha = 0.6) +
+  geom_abline(slope = 1, intercept = 0, color = "red2", linetype = "dashed") +
+  labs(title = "Observado vs. Predito ",
+       x = "Observado (log(price))",
+       y = "Predito (log(price))") +
+  theme_minimal()
+
+
+```
+
+
+
+
